@@ -7,7 +7,6 @@ import {
   Shield,
   Monitor,
   Sliders,
-  RefreshCw,
 } from 'lucide-react';
 import { api } from '../api';
 import { AgentConfig, AppSettings } from '../types';

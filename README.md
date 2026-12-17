@@ -64,7 +64,7 @@ skills-manager/
 ### 1. 環境需求
 
 - **作業系統**：Windows 10/11、macOS 12+ 或 Linux
-- **Node.js**：建議 `v20.19+`、`v22.13+` 或 `v24+`
+- **Node.js**：`26.x`（專案 `.nvmrc` 固定為 `26`，可使用 `nvm use` 切換）
 
 ### 2. 安裝與開發模式啟動
 

@@ -369,7 +369,9 @@ export class LocalStore {
     if (process.platform !== 'win32') {
       try {
         fs.chmodSync(this.dbPath, 0o600);
-      } catch {}
+      } catch {
+        // Ignore chmod failure on unsupported filesystems
+      }
     }
   }
 

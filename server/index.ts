@@ -791,7 +791,9 @@ app.get('/api/fs/browse', (req: Request, res: Response) => {
         const driveRoot = `${String.fromCharCode(code)}:\\`;
         try {
           if (fs.existsSync(driveRoot)) drives.push(driveRoot);
-        } catch {}
+        } catch {
+          // Ignore inaccessible drive roots
+        }
       }
     } else {
       drives.push('/', os.homedir());

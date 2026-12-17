@@ -504,7 +504,7 @@ export class ZipAndFolderService {
     const hasSkillsPrefix = zip
       .getEntries()
       .some((e) => e.entryName.replace(/\\/g, '/').startsWith('skills/'));
-    let skillsZipBuf = buf;
+    let skillsZipBuf: Buffer = buf;
     if (hasSkillsPrefix) {
       const skillsOnlyZip = new AdmZip();
       for (const entry of zip.getEntries()) {

@@ -459,7 +459,9 @@ export class McpManager {
         if (child && !child.killed) {
           try {
             child.kill();
-          } catch {}
+          } catch {
+            // Ignore process already exited
+          }
         }
         resolve(result);
       };
@@ -599,7 +601,9 @@ export class McpManager {
       });
       try {
         child.stdin?.write(initReq + '\n');
-      } catch {}
+      } catch {
+        // Ignore closed stdin
+      }
     });
   }
 
