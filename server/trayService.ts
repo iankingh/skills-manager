@@ -29,12 +29,17 @@ export function openUrlInLocalBrowser(url: string): void {
       return;
     }
     const safeUrl = parsed.toString();
+    const onExecError = (err: Error | null) => {
+      if (err) {
+        console.log(`[SystemTray] 無法開啟瀏覽器：${err.message}`);
+      }
+    };
     if (process.platform === 'darwin') {
-      execFile('open', [safeUrl]);
+      execFile('open', [safeUrl], onExecError);
     } else if (process.platform === 'win32') {
-      execFile('explorer.exe', [safeUrl]);
+      execFile('explorer.exe', [safeUrl], onExecError);
     } else {
-      execFile('xdg-open', [safeUrl]);
+      execFile('xdg-open', [safeUrl], onExecError);
     }
   } catch {
     // Ignore on headless machines or invalid URLs
@@ -50,12 +55,17 @@ export function openFolderInOSFileManager(folderPath: string): void {
     const safeDir = stat.isDirectory() ? resolved : path.dirname(resolved);
     if (!fs.existsSync(safeDir) || !fs.statSync(safeDir).isDirectory()) return;
 
+    const onExecError = (err: Error | null) => {
+      if (err) {
+        console.log(`[SystemTray] 無法開啟檔案總管：${err.message}`);
+      }
+    };
     if (process.platform === 'darwin') {
-      execFile('open', [safeDir]);
+      execFile('open', [safeDir], onExecError);
     } else if (process.platform === 'win32') {
-      execFile('explorer.exe', [safeDir]);
+      execFile('explorer.exe', [safeDir], onExecError);
     } else {
-      execFile('xdg-open', [safeDir]);
+      execFile('xdg-open', [safeDir], onExecError);
     }
   } catch {
     // Ignore on headless machines
@@ -161,7 +171,8 @@ export class SystemTrayService {
     private store: LocalStore,
     private skillManager: SkillManager,
     private zipService: ZipAndFolderService,
-    private getServerUrl: () => string
+    private getServerUrl: () => string,
+    private onQuit?: () => void
   ) {}
 
   public async startTray(): Promise<boolean> {
@@ -203,7 +214,9 @@ export class SystemTrayService {
         checked: Boolean(p.active),
         enabled: true,
         click: () => {
-          this.skillManager.applyPreset(p.id, !p.active);
+          const livePreset = this.store.getDb().presets.find((item) => item.id === p.id);
+          if (!livePreset) return;
+          this.skillManager.applyPreset(livePreset.id, !livePreset.active);
         },
       }));
 
@@ -252,8 +265,12 @@ export class SystemTrayService {
           checked: false,
           enabled: true,
           click: () => {
-            this.stopTray();
-            process.exit(0);
+            if (this.onQuit) {
+              this.onQuit();
+            } else {
+              this.stopTray();
+              process.exit(0);
+            }
           },
         },
       ];
@@ -299,21 +316,22 @@ export class SystemTrayService {
         await this.systrayInstance.ready();
       }
 
-      if (this.systrayInstance?._rl && typeof this.systrayInstance?.onClick === 'function') {
-        this.systrayInstance.onClick((action: any) => {
+      const handleTrayClick = (action: any) => {
+        try {
           const clickedItem = action?.item || menuItems[action?.seq_id];
           if (clickedItem && typeof clickedItem.click === 'function') {
             clickedItem.click();
           }
-        });
+        } catch (clickErr: any) {
+          console.error('[SystemTray] 執行選單項目失敗:', clickErr?.message || clickErr);
+        }
+      };
+
+      if (this.systrayInstance?._rl && typeof this.systrayInstance?.onClick === 'function') {
+        this.systrayInstance.onClick(handleTrayClick);
       } else if (typeof this.systrayInstance?.onClick === 'function') {
         try {
-          this.systrayInstance.onClick((action: any) => {
-            const clickedItem = action?.item || menuItems[action?.seq_id];
-            if (clickedItem && typeof clickedItem.click === 'function') {
-              clickedItem.click();
-            }
-          });
+          this.systrayInstance.onClick(handleTrayClick);
         } catch {
           // Ignore if readline interface was not created
         }

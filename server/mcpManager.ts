@@ -21,6 +21,27 @@ const WINDOWS_CMD_WRAPPERS = new Set([
   'corepack',
 ]);
 
+const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_STDIO_BUF = 64 * 1024;
+
+function isReservedKey(key: string): boolean {
+  return RESERVED_KEYS.has(key);
+}
+
+function sanitizeEnvMap(raw: unknown): Record<string, string> {
+  const clean: Record<string, string> = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return clean;
+  }
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!k || isReservedKey(k) || k.includes('\0')) continue;
+    const strVal = String(v ?? '');
+    if (strVal.includes('\0')) continue;
+    clean[k] = strVal;
+  }
+  return clean;
+}
+
 /**
  * Normalizes a stdio command on Windows so AI tools that spawn processes without a shell
  * (e.g. Claude Code, Codex, Copilot) do not fail with `spawn npx ENOENT`.
@@ -101,13 +122,14 @@ export class McpManager {
         const servers = json?.mcpServers || json?.servers || {};
         const result: Record<string, any> = {};
         for (const [key, val] of Object.entries(servers)) {
+          if (isReservedKey(key)) continue;
           if (val && typeof val === 'object') {
             const v = val as any;
             result[key] = {
               transport: v.url ? (v.type === 'sse' ? 'sse' : 'http') : 'stdio',
               command: String(v.command || ''),
               args: Array.isArray(v.args) ? v.args.map(String) : [],
-              env: v.env && typeof v.env === 'object' ? v.env : {},
+              env: sanitizeEnvMap(v.env),
               url: typeof v.url === 'string' ? v.url : undefined,
             };
           }
@@ -135,6 +157,7 @@ export class McpManager {
     let match: RegExpExecArray | null;
     while ((match = sectionRegex.exec(normalized)) !== null) {
       const serverId = match[1];
+      if (isReservedKey(serverId)) continue;
       const body = match[2];
       const cmdMatch = body.match(/command\s*=\s*"((?:[^"\\]|\\.)*)"/);
       const urlMatch = body.match(/url\s*=\s*"((?:[^"\\]|\\.)*)"/);
@@ -155,16 +178,18 @@ export class McpManager {
     while ((envMatch = envSectionRegex.exec(normalized)) !== null) {
       const serverId = envMatch[1];
       const envBody = envMatch[2];
-      if (!result[serverId]) continue;
+      if (isReservedKey(serverId) || !result[serverId]) continue;
       const envMap: Record<string, string> = {};
       for (const line of envBody.split('\n')) {
         const kv = line.match(/^\s*(?:"((?:[^"\\]|\\.)*)"|([A-Za-z0-9_.-]+))\s*=\s*"((?:[^"\\]|\\.)*)"/);
         if (kv) {
           const key = kv[1] !== undefined ? unescapeTomlString(kv[1]) : kv[2];
-          envMap[key] = unescapeTomlString(kv[3]);
+          if (!isReservedKey(key)) {
+            envMap[key] = unescapeTomlString(kv[3]);
+          }
         }
       }
-      result[serverId].env = envMap;
+      result[serverId].env = sanitizeEnvMap(envMap);
     }
 
     return result;
@@ -222,7 +247,7 @@ export class McpManager {
       .toLowerCase()
       .replace(/[^a-z0-9_-]+/g, '-')
       .replace(/^-+|-+$/g, '');
-    if (!slug) throw new Error('請輸入有效的 MCP Server ID (英數與連字號)');
+    if (!slug || isReservedKey(slug)) throw new Error('請輸入有效的 MCP Server ID (英數與連字號)');
 
     const db = this.store.getDb();
     const now = new Date().toISOString();
@@ -234,10 +259,10 @@ export class McpManager {
       description: input.description?.trim() || '本機 MCP 伺服器設定',
       transport: input.transport || 'stdio',
       command: (input.command || '').trim(),
-      args: Array.isArray(input.args) ? input.args : [],
-      env: input.env && typeof input.env === 'object' ? input.env : {},
+      args: Array.isArray(input.args) ? input.args.map(String) : [],
+      env: sanitizeEnvMap(input.env),
       url: input.url?.trim() || undefined,
-      tags: Array.isArray(input.tags) ? input.tags : existing?.tags || ['mcp'],
+      tags: Array.isArray(input.tags) ? input.tags.map(String) : existing?.tags || ['mcp'],
       createdAt: existing?.createdAt || now,
       updatedAt: now,
     };
@@ -468,15 +493,36 @@ export class McpManager {
 
       let child: ReturnType<typeof spawn>;
       try {
-        if (/[;&|`$<>\r\n\0]/.test(cmd)) {
+        if (!cmd || /[;&|`$<>\r\n\0]/.test(cmd)) {
           throw new Error('執行指令包含不安全的 Shell 特殊字元');
         }
+        const normalizedArgs = args.map((a) => String(a));
+        for (const arg of normalizedArgs) {
+          if (/[\r\n\0]/.test(arg)) {
+            throw new Error('指令參數包含不安全的控制字元或換行字元');
+          }
+        }
         const isWinCmd = process.platform === 'win32' && cmd.toLowerCase().endsWith('.cmd');
-        // On Windows, invoke cmd.exe /d /s /c with escaped arguments or direct binary to prevent shell injection
+        if (isWinCmd) {
+          if (/[&|<>^%!\r\n\0"]/.test(cmd)) {
+            throw new Error('Windows .cmd 指令包含不安全的 cmd 特殊字元');
+          }
+          for (const arg of normalizedArgs) {
+            if (/[&|<>^%!\r\n\0]/.test(arg)) {
+              throw new Error('Windows .cmd 參數包含不安全的 cmd 特殊字元');
+            }
+          }
+        }
+        // On Windows, invoke cmd.exe /d /s /c with validated and escaped arguments to prevent shell injection
         const spawnFile = isWinCmd ? (process.env.ComSpec || 'cmd.exe') : cmd;
         const spawnArgs = isWinCmd
-          ? ['/d', '/s', '/c', `"${cmd}" ${args.map((a) => `"${String(a).replace(/"/g, '""')}"`).join(' ')}`]
-          : args;
+          ? [
+              '/d',
+              '/s',
+              '/c',
+              `"${cmd}" ${normalizedArgs.map((a) => `"${a.replace(/"/g, '""')}"`).join(' ')}`,
+            ]
+          : normalizedArgs;
         child = spawn(spawnFile, spawnArgs, {
           env: mergedEnv,
           stdio: ['pipe', 'pipe', 'pipe'],
@@ -537,11 +583,16 @@ export class McpManager {
       });
 
       child.stderr?.on('data', (chunk: Buffer) => {
-        stderrBuf += chunk.toString('utf-8');
+        if (stderrBuf.length < MAX_STDIO_BUF) {
+          stderrBuf += chunk.toString('utf-8').slice(0, MAX_STDIO_BUF - stderrBuf.length);
+        }
       });
 
       child.stdout?.on('data', (chunk: Buffer) => {
         stdoutBuf += chunk.toString('utf-8');
+        if (stdoutBuf.length > MAX_STDIO_BUF) {
+          stdoutBuf = stdoutBuf.slice(-MAX_STDIO_BUF);
+        }
         for (const line of stdoutBuf.split(/\r?\n/)) {
           const trimmed = line.trim();
           if (!trimmed.startsWith('{')) continue;
@@ -572,20 +623,24 @@ export class McpManager {
         }
       });
 
-      child.on('exit', (code) => {
+      child.on('close', (code, signal) => {
         clearTimeout(timeout);
+        if (settled) return;
         const latencyMs = Date.now() - startTime;
-        if (code !== 0 && code !== null) {
-          finish({
-            ok: false,
-            serverId: srv.id,
-            transport: 'stdio',
-            latencyMs,
-            message: `程序異常退出 (Exit Code ${code})${
-              stderrBuf.trim() ? `：${stderrBuf.trim().slice(0, 220)}` : ''
-            }`,
-          });
-        }
+        const detail = stderrBuf.trim() ? `：${stderrBuf.trim().slice(0, 220)}` : '';
+        const reason =
+          code === 0
+            ? '程序在完成 MCP 握手前已正常結束 (Exit Code 0)'
+            : code !== null
+            ? `程序異常退出 (Exit Code ${code})`
+            : `程序已終止 (Signal ${signal || 'unknown'})`;
+        finish({
+          ok: false,
+          serverId: srv.id,
+          transport: 'stdio',
+          latencyMs,
+          message: `${reason}${detail}`,
+        });
       });
 
       // Send MCP JSON-RPC 2.0 initialize request
@@ -710,7 +765,7 @@ export class McpManager {
       const map = obj?.mcpServers || obj?.servers || obj;
       if (!map || typeof map !== 'object') return;
       for (const [id, raw] of Object.entries(map)) {
-        if (!raw || typeof raw !== 'object') continue;
+        if (isReservedKey(id) || !raw || typeof raw !== 'object') continue;
         const r = raw as any;
         if (!r.command && !r.url) continue;
         this.upsertMcpServer({
@@ -720,9 +775,9 @@ export class McpManager {
           transport: r.url ? (r.type === 'sse' ? 'sse' : 'http') : 'stdio',
           command: r.command || '',
           args: Array.isArray(r.args) ? r.args.map(String) : [],
-          env: r.env && typeof r.env === 'object' ? r.env : {},
+          env: sanitizeEnvMap(r.env),
           url: r.url,
-          tags: Array.isArray(r.tags) ? r.tags : ['imported'],
+          tags: Array.isArray(r.tags) ? r.tags.map(String) : ['imported'],
         });
         importedCount += 1;
       }
@@ -781,6 +836,13 @@ export class McpManager {
     );
 
     const archive = new ZipArchive({ zlib: { level: 9 } });
+    archive.on('error', (err) => {
+      if (!res.headersSent) {
+        res.status(500).json({ ok: false, message: err.message });
+      } else if (!res.writableEnded) {
+        res.destroy(err);
+      }
+    });
     archive.pipe(res);
     archive.append(JSON.stringify({ mcpServers: mcpServersObj }, null, 2), {
       name: 'mcp-config.json',

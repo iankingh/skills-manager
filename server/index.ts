@@ -35,14 +35,31 @@ const upload = multer({
   },
 });
 
+const activePort = Number(process.env.PORT) || store.getSettings().port || 3847;
+const getServerUrl = () => `http://127.0.0.1:${activePort}`;
+let shutdownRef: (() => void) | null = null;
+const trayService = new SystemTrayService(store, skillManager, zipService, getServerUrl, () => {
+  if (shutdownRef) {
+    shutdownRef();
+  } else {
+    trayService.stopTray();
+    process.exit(0);
+  }
+});
+
 app.use((req: Request, res: Response, next: NextFunction) => {
-  if (!isTrustedLocalRequest(req.headers)) {
+  if (
+    !isTrustedLocalRequest(req.headers, {
+      allowedPorts: [activePort],
+      allowDevOrigin: process.env.NODE_ENV !== 'production',
+    })
+  ) {
     res.status(403).json({ ok: false, message: '僅允許從本機頁面存取服務' });
     return;
   }
   res.setHeader(
     'Content-Security-Policy',
-    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*;"
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*;"
   );
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
@@ -51,10 +68,6 @@ app.use((req: Request, res: Response, next: NextFunction) => {
 });
 
 app.use(express.json({ limit: '50mb' }));
-
-const activePort = Number(process.env.PORT) || store.getSettings().port || 3847;
-const getServerUrl = () => `http://127.0.0.1:${activePort}`;
-const trayService = new SystemTrayService(store, skillManager, zipService, getServerUrl);
 
 function mapAgentsWithResolvedPaths() {
   return store.getAllAgents().map((a) => {
@@ -237,7 +250,11 @@ app.get('/api/skills/:id/download-zip', async (req: Request, res: Response) => {
     const skillId = String(req.params.id);
     await zipService.streamSkillsAsZip([skillId], `${skillId}.zip`, res);
   } catch (err: any) {
-    res.status(404).json({ ok: false, message: err.message });
+    if (!res.headersSent) {
+      res.status(404).json({ ok: false, message: err.message });
+    } else if (!res.writableEnded) {
+      res.end();
+    }
   }
 });
 
@@ -250,7 +267,11 @@ app.post('/api/skills/export-zip', async (req: Request, res: Response) => {
     const filename = req.body.filename || `skills-export-${new Date().toISOString().slice(0, 10)}.zip`;
     await zipService.streamSkillsAsZip(skillIds, filename, res);
   } catch (err: any) {
-    res.status(400).json({ ok: false, message: err.message });
+    if (!res.headersSent) {
+      res.status(400).json({ ok: false, message: err.message });
+    } else if (!res.writableEnded) {
+      res.end();
+    }
   }
 });
 
@@ -410,7 +431,11 @@ app.post('/api/subagents/export-zip', async (req: Request, res: Response) => {
     const filename = req.body.filename || `ai-agents-export-${new Date().toISOString().slice(0, 10)}.zip`;
     await subagentManager.streamSubagentsAsZip(ids, filename, res);
   } catch (err: any) {
-    res.status(400).json({ ok: false, message: err.message });
+    if (!res.headersSent) {
+      res.status(400).json({ ok: false, message: err.message });
+    } else if (!res.writableEnded) {
+      res.end();
+    }
   }
 });
 
@@ -546,7 +571,11 @@ app.post('/api/mcp/export-zip', async (req: Request, res: Response) => {
     const filename = req.body.filename || `mcp-servers-export-${new Date().toISOString().slice(0, 10)}.zip`;
     await mcpManager.streamMcpAsZip(ids, filename, res);
   } catch (err: any) {
-    res.status(400).json({ ok: false, message: err.message });
+    if (!res.headersSent) {
+      res.status(400).json({ ok: false, message: err.message });
+    } else if (!res.writableEnded) {
+      res.end();
+    }
   }
 });
 
@@ -814,12 +843,22 @@ app.get('/api/fs/browse', (req: Request, res: Response) => {
 
 app.post('/api/fs/open-in-os', (req: Request, res: Response) => {
   try {
-    const target = expandHomePath(req.body.path || store.getSkillsDir());
-    const dirToOpen =
-      fs.existsSync(target) && fs.statSync(target).isFile()
-        ? path.dirname(target)
-        : target;
-    fs.mkdirSync(dirToOpen, { recursive: true });
+    const rawPath =
+      typeof req.body?.path === 'string' && req.body.path.trim()
+        ? req.body.path.trim()
+        : store.getSkillsDir();
+    const target = expandHomePath(rawPath);
+    let dirToOpen: string;
+    if (fs.existsSync(target)) {
+      dirToOpen = fs.statSync(target).isFile() ? path.dirname(target) : target;
+    } else {
+      const parent = path.dirname(target);
+      if (fs.existsSync(parent) && fs.statSync(parent).isDirectory()) {
+        dirToOpen = parent;
+      } else {
+        throw new Error(`目標資料夾不存在：${target}`);
+      }
+    }
     openFolderInOSFileManager(dirToOpen);
     res.json({ ok: true, opened: dirToOpen });
   } catch (err: any) {
@@ -836,6 +875,8 @@ if (staticRoot) {
   app.get('/{*splat}', (req: Request, res: Response) => {
     if (!req.path.startsWith('/api')) {
       res.sendFile(path.join(staticRoot, 'index.html'));
+    } else {
+      res.status(404).json({ ok: false, message: 'Not Found' });
     }
   });
 }
@@ -876,7 +917,14 @@ process.on('unhandledRejection', (reason: any) => {
   console.error('[Server Warning] Unhandled Rejection:', reason);
 });
 
-process.on('SIGINT', () => {
+let shuttingDown = false;
+const shutdown = () => {
+  if (shuttingDown) return;
+  shuttingDown = true;
   trayService.stopTray();
   server.close(() => process.exit(0));
-});
+};
+shutdownRef = shutdown;
+
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);

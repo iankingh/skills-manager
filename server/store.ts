@@ -29,6 +29,44 @@ const IGNORED_DIRS = new Set([
 
 const IGNORED_EXTENSIONS = new Set(['.pyc', '.pyo']);
 
+const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function isReservedKey(key: string): boolean {
+  return RESERVED_KEYS.has(key);
+}
+
+function isInsideDirectory(rootDir: string, candidatePath: string): boolean {
+  const resolvedRoot = path.resolve(rootDir);
+  const resolvedTarget = path.resolve(candidatePath);
+  const rel = path.relative(resolvedRoot, resolvedTarget);
+  return rel === '' || (!rel.startsWith(`..${path.sep}`) && rel !== '..' && !path.isAbsolute(rel));
+}
+
+export function validateUserManagedPath(
+  rawPath: string,
+  options?: { mcpConfigFile?: boolean }
+): string {
+  const trimmed = typeof rawPath === 'string' ? rawPath.trim() : '';
+  if (!trimmed || trimmed.includes('\0')) {
+    throw new Error('無效的路徑格式');
+  }
+  const resolved = expandHomePath(trimmed);
+  const allowedRoots = [os.homedir()];
+  if (process.env.VITEST === 'true') {
+    allowedRoots.push(os.tmpdir());
+  }
+  if (!allowedRoots.some((root) => isInsideDirectory(root, resolved))) {
+    throw new Error(`自訂路徑必須位於使用者家目錄 (${os.homedir()}) 內：${trimmed}`);
+  }
+  if (options?.mcpConfigFile) {
+    const lower = resolved.toLowerCase();
+    if (!lower.endsWith('.json') && !lower.endsWith('.toml')) {
+      throw new Error(`MCP 設定檔路徑必須以 .json 或 .toml 結尾：${trimmed}`);
+    }
+  }
+  return trimmed;
+}
+
 export function getConfiguredBaseDir(): string {
   try {
     if (fs.existsSync(BOOTSTRAP_CONFIG_PATH)) {
@@ -363,9 +401,18 @@ export class LocalStore {
   }
 
   private saveRaw(schema: DatabaseSchema): void {
-    const tmpPath = `${this.dbPath}.tmp`;
-    fs.writeFileSync(tmpPath, JSON.stringify(schema, null, 2), { encoding: 'utf-8', mode: 0o600 });
-    fs.renameSync(tmpPath, this.dbPath);
+    const tmpPath = `${this.dbPath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    try {
+      fs.writeFileSync(tmpPath, JSON.stringify(schema, null, 2), { encoding: 'utf-8', mode: 0o600 });
+      fs.renameSync(tmpPath, this.dbPath);
+    } catch (err) {
+      try {
+        if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+      } catch {
+        // Ignore cleanup failure
+      }
+      throw err;
+    }
     if (process.platform !== 'win32') {
       try {
         fs.chmodSync(this.dbPath, 0o600);
@@ -404,14 +451,49 @@ export class LocalStore {
   }
 
   public updateSettings(partial: Partial<AppSettings>): AppSettings {
-    if (partial.centralRepoPath && partial.centralRepoPath.trim()) {
-      const resolved = expandHomePath(partial.centralRepoPath.trim());
+    if (!partial || typeof partial !== 'object' || Array.isArray(partial)) {
+      throw new Error('無效的設定資料格式');
+    }
+    const next: Partial<AppSettings> = {};
+
+    if (typeof partial.centralRepoPath === 'string' && partial.centralRepoPath.trim()) {
+      const validated = validateUserManagedPath(partial.centralRepoPath);
+      const resolved = expandHomePath(validated);
       if (resolved !== this.data.settings.centralRepoPath) {
         this.migrateCentralRepo(resolved);
       }
-      partial.centralRepoPath = resolved;
+      next.centralRepoPath = resolved;
     }
-    this.data.settings = { ...this.data.settings, ...partial };
+    if (partial.syncMode === 'symlink' || partial.syncMode === 'copy') {
+      next.syncMode = partial.syncMode;
+    }
+    if (partial.language === 'zh-TW' || partial.language === 'en') {
+      next.language = partial.language;
+    }
+    if (partial.theme === 'dark' || partial.theme === 'light') {
+      next.theme = partial.theme;
+    }
+    if (partial.textSize === 'sm' || partial.textSize === 'md' || partial.textSize === 'lg') {
+      next.textSize = partial.textSize;
+    }
+    if (typeof partial.trayEnabled === 'boolean') {
+      next.trayEnabled = partial.trayEnabled;
+    }
+    if (typeof partial.minimizeToTrayOnClose === 'boolean') {
+      next.minimizeToTrayOnClose = partial.minimizeToTrayOnClose;
+    }
+    if (typeof partial.openBrowserOnStart === 'boolean') {
+      next.openBrowserOnStart = partial.openBrowserOnStart;
+    }
+    if (typeof partial.port === 'number' && Number.isInteger(partial.port) && partial.port >= 1024 && partial.port <= 65535) {
+      next.port = partial.port;
+    }
+    if (Array.isArray(partial.agentOrder)) {
+      next.agentOrder = partial.agentOrder
+        .filter((k): k is string => typeof k === 'string' && !isReservedKey(k));
+    }
+
+    this.data.settings = { ...this.data.settings, ...next };
     this.save();
     return this.data.settings;
   }
@@ -507,11 +589,49 @@ export class LocalStore {
       name?: string;
     }
   ): AgentConfig[] {
-    const existing = this.data.agents[key] || { enabled: false };
-    this.data.agents[key] = {
-      ...existing,
-      ...updates,
-    };
+    if (typeof key !== 'string' || !key.trim() || isReservedKey(key)) {
+      throw new Error(`無效的 AI 工具識別碼：${String(key)}`);
+    }
+    if (!updates || typeof updates !== 'object' || Array.isArray(updates)) {
+      throw new Error('無效的 AI 工具更新資料');
+    }
+
+    const existing = Object.prototype.hasOwnProperty.call(this.data.agents, key)
+      ? this.data.agents[key]
+      : { enabled: false };
+    const next = { ...existing };
+
+    if (typeof updates.enabled === 'boolean') {
+      next.enabled = updates.enabled;
+    }
+    if (typeof updates.name === 'string' && updates.name.trim()) {
+      next.name = updates.name.trim();
+    }
+    if (typeof updates.customGlobalPath === 'string') {
+      if (updates.customGlobalPath.trim()) {
+        next.customGlobalPath = validateUserManagedPath(updates.customGlobalPath);
+      } else {
+        delete next.customGlobalPath;
+      }
+    }
+    if (typeof updates.customAgentGlobalPath === 'string') {
+      if (updates.customAgentGlobalPath.trim()) {
+        next.customAgentGlobalPath = validateUserManagedPath(updates.customAgentGlobalPath);
+      } else {
+        delete next.customAgentGlobalPath;
+      }
+    }
+    if (typeof updates.customMcpGlobalPath === 'string') {
+      if (updates.customMcpGlobalPath.trim()) {
+        next.customMcpGlobalPath = validateUserManagedPath(updates.customMcpGlobalPath, {
+          mcpConfigFile: true,
+        });
+      } else {
+        delete next.customMcpGlobalPath;
+      }
+    }
+
+    this.data.agents[key] = next;
     this.save();
     return this.getAllAgents();
   }
@@ -532,16 +652,20 @@ export class LocalStore {
       .toLowerCase()
       .replace(/[^a-z0-9_-]+/g, '_')
       .replace(/^_+|_+$/g, '') || `agent_${Date.now()}`;
-    let key = BUILTIN_AGENTS.some((b) => b.key === baseSlug) ? `custom_${baseSlug}` : baseSlug;
-    if (this.data.agents[key]) {
+    let key =
+      BUILTIN_AGENTS.some((b) => b.key === baseSlug) || isReservedKey(baseSlug)
+        ? `custom_${baseSlug}`
+        : baseSlug;
+    if (Object.prototype.hasOwnProperty.call(this.data.agents, key)) {
       key = `${key}_${Date.now().toString(36).slice(-4)}`;
     }
 
     const globalPaths = input.globalPath
       .split(/[、,]/)
       .map((s) => s.trim())
-      .filter(Boolean);
-    const primaryGlobal = globalPaths[0] || input.globalPath.trim();
+      .filter(Boolean)
+      .map((p) => validateUserManagedPath(p));
+    const primaryGlobal = globalPaths[0] || validateUserManagedPath(input.globalPath);
 
     const projectPaths = input.projectPath
       ? input.projectPath
@@ -550,12 +674,13 @@ export class LocalStore {
           .filter(Boolean)
       : ['.agents/skills/'];
 
-    const defaultAgentPath =
-      input.agentGlobalPath?.trim() ||
-      primaryGlobal.replace(/skills\/?$/, 'agents');
-    const defaultMcpPath =
-      input.mcpGlobalPath?.trim() ||
-      primaryGlobal.replace(/skills\/?$/, 'mcp-config.json');
+    const defaultAgentPath = validateUserManagedPath(
+      input.agentGlobalPath?.trim() || primaryGlobal.replace(/skills\/?$/, 'agents')
+    );
+    const defaultMcpPath = validateUserManagedPath(
+      input.mcpGlobalPath?.trim() || primaryGlobal.replace(/skills\/?$/, 'mcp-config.json'),
+      { mcpConfigFile: true }
+    );
 
     this.data.agents[key] = {
       enabled: true,

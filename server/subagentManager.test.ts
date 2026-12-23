@@ -37,4 +37,27 @@ describe('Subagent deployment ownership', () => {
     expect(() => manager.batchDeploySubagents(['security-auditor'], ['codex'], false)).toThrow(/本機修改/);
     expect(fs.readFileSync(target, 'utf-8')).toBe('edited agent');
   });
+
+  it('preserves .toml extension when importing subagents from local path', () => {
+    const srcToml = path.join(root, 'codex-agent.toml');
+    fs.writeFileSync(srcToml, 'name = "codex-agent"\n', 'utf-8');
+    const imported = manager.importSubagentsFromLocalPath(srcToml);
+    expect(imported.count).toBe(1);
+    const rec = imported.subagents.find((s) => s.id === 'codex-agent');
+    expect(rec?.fileName).toBe('codex-agent.toml');
+    expect(fs.existsSync(path.join(store.getSubagentsDir(), 'codex-agent.toml'))).toBe(true);
+  });
+
+  it('updates updatedAt and persists when editing subagent markdownContent', () => {
+    const before = manager.listCentralSubagents().find((s) => s.id === 'security-auditor')!;
+    const oldUpdatedAt = '2020-01-01T00:00:00.000Z';
+    store.getDb().subagents['security-auditor'].updatedAt = oldUpdatedAt;
+    store.save();
+
+    const updated = manager.updateSubagent('security-auditor', {
+      markdownContent: '---\nname: Security Auditor\ndescription: Updated\n---\n# Updated\n',
+    });
+    expect(updated.updatedAt).not.toBe(oldUpdatedAt);
+    expect(before.id).toBe('security-auditor');
+  });
 });

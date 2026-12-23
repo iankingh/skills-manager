@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   FolderOpen,
   RefreshCw,
@@ -47,6 +47,7 @@ export const AgentWorkspaceView: React.FC<AgentWorkspaceViewProps> = ({
   const [scanTargetLabel, setScanTargetLabel] = useState<string>('');
   const [libraryFilter, setLibraryFilter] = useState<string>('');
   const [checkedCentralIds, setCheckedCentralIds] = useState<Set<string>>(new Set());
+  const skipInitialFetchRef = useRef<boolean>(initialWorkspaceItems !== null);
 
   // State for viewing any skill inside the personal folder
   const [inspectingExternalSkill, setInspectingExternalSkill] = useState<{
@@ -84,6 +85,10 @@ export const AgentWorkspaceView: React.FC<AgentWorkspaceViewProps> = ({
 
   useEffect(() => {
     setCheckedCentralIds(new Set());
+    if (skipInitialFetchRef.current) {
+      skipInitialFetchRef.current = false;
+      return;
+    }
     const controller = new AbortController();
     loadWorkspace(selectedAgentKey, controller.signal);
     return () => controller.abort();

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useCallback } from 'react';
+import React, { createContext, useContext, useRef, useState, useCallback } from 'react';
 import {
   Loader2,
   AlertTriangle,
@@ -60,9 +60,11 @@ export const FeedbackProvider: React.FC<{ children: React.ReactNode }> = ({
   const [errorModal, setErrorModal] = useState<ErrorModalState | null>(null);
   const [resultModal, setResultModal] = useState<ResultModalState | null>(null);
   const [copiedError, setCopiedError] = useState(false);
+  const activeMaskCountRef = useRef(0);
 
   const showErrorModal = useCallback(
     (title: string, message: string, details?: string) => {
+      activeMaskCountRef.current = 0;
       setMask(null);
       setResultModal(null);
       setErrorModal({ title, message, details });
@@ -72,6 +74,7 @@ export const FeedbackProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const showSuccessModal = useCallback(
     (title: string, message: string, details?: string) => {
+      activeMaskCountRef.current = 0;
       setMask(null);
       setResultModal({ title, message, details });
     },
@@ -92,6 +95,7 @@ export const FeedbackProvider: React.FC<{ children: React.ReactNode }> = ({
       fn: () => Promise<T>
     ): Promise<T | undefined> => {
       const startTime = Date.now();
+      activeMaskCountRef.current += 1;
       setMask({
         title: options.loadingTitle,
         subtitle:
@@ -106,7 +110,10 @@ export const FeedbackProvider: React.FC<{ children: React.ReactNode }> = ({
         if (elapsed < 260) {
           await new Promise((r) => setTimeout(r, 260 - elapsed));
         }
-        setMask(null);
+        activeMaskCountRef.current = Math.max(0, activeMaskCountRef.current - 1);
+        if (activeMaskCountRef.current === 0) {
+          setMask(null);
+        }
 
         if (options.successMessage && options.showSuccessDialog !== false) {
           const msg =
@@ -125,7 +132,10 @@ export const FeedbackProvider: React.FC<{ children: React.ReactNode }> = ({
         }
         return result;
       } catch (err: any) {
-        setMask(null);
+        activeMaskCountRef.current = Math.max(0, activeMaskCountRef.current - 1);
+        if (activeMaskCountRef.current === 0) {
+          setMask(null);
+        }
         const errMsg =
           err instanceof Error
             ? err.message

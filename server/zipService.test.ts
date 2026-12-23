@@ -113,4 +113,34 @@ describe('ZIP export compatibility', () => {
       },
     });
   });
+
+  it('does not wipe existing skills when uploading a non-ASCII folder name', () => {
+    skills.createManualSkill({ dirName: 'keep-me', name: 'Keep Me', description: '', tags: [] });
+    const result = service.importFromUploadedFolderFiles(
+      [{ relativePath: 'SKILL.md', buffer: Buffer.from('---\nname: 中文技能\n---\n# Body\n', 'utf-8') }],
+      '中文資料夾'
+    );
+
+    expect(result.count).toBe(1);
+    expect(result.importedSkills[0].id).toMatch(/^uploaded-skill-\d+$/);
+    expect(fs.existsSync(path.join(store.getSkillsDir(), 'keep-me', 'SKILL.md'))).toBe(true);
+  });
+
+  it('rejects path traversal skill IDs during ZIP export', async () => {
+    const response = Object.assign(new PassThrough(), { setHeader: vi.fn() }) as unknown as Response;
+    await expect(service.streamSkillsAsZip(['../outside'], 'bad.zip', response)).rejects.toThrow(/無效/);
+    await expect(service.streamSkillsAsZip(['..'], 'bad.zip', response)).rejects.toThrow(/無效/);
+  });
+
+  it('preserves .toml subagents when restoring a local snapshot', () => {
+    const tomlFile = path.join(store.getSubagentsDir(), 'codex-helper.toml');
+    fs.writeFileSync(tomlFile, 'name = "codex-helper"\n', 'utf-8');
+    const snap = service.createLocalSnapshot('toml snapshot test');
+    fs.unlinkSync(tomlFile);
+    expect(fs.existsSync(tomlFile)).toBe(false);
+
+    service.restoreLocalSnapshot(snap.filename);
+    expect(fs.existsSync(tomlFile)).toBe(true);
+    expect(fs.readFileSync(tomlFile, 'utf-8')).toBe('name = "codex-helper"\n');
+  });
 });

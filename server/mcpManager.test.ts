@@ -75,4 +75,51 @@ describe('MCP config changes', () => {
     expect(parsed.gitlab.env.GITLAB_PERSONAL_ACCESS_TOKEN).toBe('glpat-test-123');
     expect(parsed.gitlab.env.GITLAB_API_URL).toBe('https://gitlab.example.com/api/v4');
   });
+
+  it('settles with ok=false instead of hanging when a stdio server exits with code 0 without handshake', async () => {
+    manager.upsertMcpServer({
+      id: 'exit-zero',
+      name: 'Exit Zero',
+      description: '',
+      transport: 'stdio',
+      command: process.execPath,
+      args: ['-e', 'process.exit(0)'],
+      env: {},
+    });
+    const result = await manager.testMcpServerConnection('exit-zero');
+    expect(result.ok).toBe(false);
+    expect(result.message).toContain('Exit Code 0');
+  });
+
+  it('rejects control characters and newlines in stdio args during connection test', async () => {
+    manager.upsertMcpServer({
+      id: 'bad-args',
+      name: 'Bad Args',
+      description: '',
+      transport: 'stdio',
+      command: process.execPath,
+      args: ['-e', 'console.log(1)\nconsole.log(2)'],
+      env: {},
+    });
+    const result = await manager.testMcpServerConnection('bad-args');
+    expect(result.ok).toBe(false);
+    expect(result.message).toMatch(/控制字元|換行/);
+  });
+
+  it('sanitizes reserved prototype keys from MCP env maps', () => {
+    const rawEnv = JSON.parse('{"SAFE":"1","__proto__":{"polluted":"yes"},"constructor":"bad"}');
+    manager.upsertMcpServer({
+      id: 'clean-env',
+      name: 'Clean Env',
+      description: '',
+      transport: 'stdio',
+      command: 'node',
+      args: [],
+      env: rawEnv,
+    });
+    const saved = store.getDb().mcpServers['clean-env'];
+    expect(saved.env).toEqual({ SAFE: '1' });
+    expect(Object.prototype.hasOwnProperty.call(saved.env, '__proto__')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(saved.env, 'constructor')).toBe(false);
+  });
 });
