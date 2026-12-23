@@ -65,6 +65,7 @@ export const AiAgentsView: React.FC<AiAgentsViewProps> = ({
   } | null>(null);
   const [editorContent, setEditorContent] = useState('');
   const [loadingEditor, setLoadingEditor] = useState(false);
+  const editorRequestIdRef = useRef(0);
 
   // Target Tool Deployment Picker Modal
   const [deployModalOpen, setDeployModalOpen] = useState(false);
@@ -73,18 +74,25 @@ export const AiAgentsView: React.FC<AiAgentsViewProps> = ({
 
   const enabledAgents = useMemo(() => agents.filter((a) => a.enabled), [agents]);
 
-  const loadExternalSubagents = async () => {
+  const loadExternalSubagents = async (signal?: AbortSignal) => {
     setLoadingExternal(true);
     try {
-      const res = await api.listSubagents();
+      const res = await api.listSubagents(signal);
+      if (signal?.aborted) return;
       setExternalItems(res.externalSubagents);
+    } catch (err: any) {
+      if (err?.name === 'AbortError') return;
     } finally {
-      setLoadingExternal(false);
+      if (!signal?.aborted) {
+        setLoadingExternal(false);
+      }
     }
   };
 
   useEffect(() => {
-    loadExternalSubagents();
+    const controller = new AbortController();
+    loadExternalSubagents(controller.signal);
+    return () => controller.abort();
   }, [subagents.length]);
 
   const filteredSubagents = useMemo(() => {
@@ -99,6 +107,7 @@ export const AiAgentsView: React.FC<AiAgentsViewProps> = ({
   }, [subagents, searchQuery]);
 
   const openCentralEditor = async (item: SubagentRecord) => {
+    const requestId = ++editorRequestIdRef.current;
     setEditingTarget({
       mode: 'central',
       id: item.id,
@@ -109,15 +118,20 @@ export const AiAgentsView: React.FC<AiAgentsViewProps> = ({
     setLoadingEditor(true);
     try {
       const res = await api.getSubagentDetail(item.id);
+      if (requestId !== editorRequestIdRef.current) return;
       setEditorContent(res.markdownContent);
     } catch (err: any) {
+      if (requestId !== editorRequestIdRef.current) return;
       showErrorModal('讀取 AI Agent 內容失敗', err.message);
     } finally {
-      setLoadingEditor(false);
+      if (requestId === editorRequestIdRef.current) {
+        setLoadingEditor(false);
+      }
     }
   };
 
   const openExternalEditor = async (item: ExternalSubagentItem) => {
+    const requestId = ++editorRequestIdRef.current;
     setEditingTarget({
       mode: 'external',
       id: item.id,
@@ -130,11 +144,15 @@ export const AiAgentsView: React.FC<AiAgentsViewProps> = ({
     setLoadingEditor(true);
     try {
       const res = await api.getExternalSubagentContent(item.agentKey, item.fileName);
+      if (requestId !== editorRequestIdRef.current) return;
       setEditorContent(res.markdownContent);
     } catch (err: any) {
+      if (requestId !== editorRequestIdRef.current) return;
       showErrorModal('讀取個人資料夾 AI Agent 失敗', err.message);
     } finally {
-      setLoadingEditor(false);
+      if (requestId === editorRequestIdRef.current) {
+        setLoadingEditor(false);
+      }
     }
   };
 

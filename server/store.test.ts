@@ -16,4 +16,25 @@ describe('LocalStore recovery boundary', () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it('rejects reserved prototype keys and invalid custom MCP paths in updateAgent', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'skills-store-sec-'));
+    try {
+      const store = new LocalStore(root);
+      expect(() => store.updateAgent('__proto__', { enabled: true })).toThrow(/無效/);
+      expect(() => store.updateAgent('constructor', { enabled: true })).toThrow(/無效/);
+      expect(() =>
+        store.updateAgent('codex', { customMcpGlobalPath: path.join(root, 'not-a-config.sh') })
+      ).toThrow(/\.json 或 \.toml/);
+      expect(() =>
+        store.updateAgent('codex', { customMcpGlobalPath: '/etc/passwd.json' })
+      ).toThrow(/使用者家目錄/);
+
+      // Mass assignment fields should be ignored
+      store.updateAgent('codex', { enabled: true, isCustom: true } as any);
+      expect(store.getDb().agents.codex.isCustom).toBeUndefined();
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

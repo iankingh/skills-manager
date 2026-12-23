@@ -277,19 +277,24 @@ ${
     const current = this.listCentralSubagents().find((s) => s.id === id);
     if (!current) throw new Error(`找不到 AI Agent：${id}`);
 
+    const deployedTargets = Object.values(current.deployments).filter((dep) => dep.deployed);
     if (typeof updates.markdownContent === 'string') {
+      // Pre-validate all deployed targets before mutating centralPath
+      for (const dep of deployedTargets) {
+        this.assertReplaceableTarget(dep.targetPath, current.fileName);
+      }
       fs.writeFileSync(current.centralPath, updates.markdownContent, 'utf-8');
       // Also update any deployed copies
-      for (const dep of Object.values(current.deployments)) {
-        if (dep.deployed) {
-          this.writeManagedTarget(current.centralPath, dep.targetPath);
-        }
+      for (const dep of deployedTargets) {
+        this.writeManagedTarget(current.centralPath, dep.targetPath);
       }
     }
 
     const db = this.store.getDb();
-    if (db.subagents[id] && updates.tags) {
-      db.subagents[id].tags = updates.tags;
+    if (db.subagents[id] && (typeof updates.markdownContent === 'string' || updates.tags)) {
+      if (updates.tags) {
+        db.subagents[id].tags = updates.tags;
+      }
       db.subagents[id].updatedAt = new Date().toISOString();
       this.store.save();
     }
@@ -514,13 +519,22 @@ ${
     return ignoredNames.has(lower);
   }
 
+  private resolveSubagentDestFileName(baseName: string): { id: string; destFileName: string } {
+    const extMatch = baseName.match(/\.(agent\.md|md|toml)$/i);
+    const ext = extMatch ? extMatch[0].toLowerCase() : '.md';
+    const id = baseName.replace(/\.(agent\.md|md|toml)$/i, '');
+    return { id, destFileName: `${id}${ext}` };
+  }
+
   public importSubagentsFromZipBuffer(
     zipBuffer: Buffer,
     originalFilename: string
   ): { count: number; subagents: SubagentRecord[] } {
+    const MAX_UNCOMPRESSED_ZIP_BYTES = 250 * 1024 * 1024;
     const zip = new AdmZip(zipBuffer);
     const entries = zip.getEntries();
     const importedIds = new Set<string>();
+    let totalExtractedBytes = 0;
 
     for (const entry of entries) {
       if (entry.isDirectory) continue;
@@ -539,12 +553,17 @@ ${
       if (this.isIgnoredNonAgentFile(baseName)) {
         continue;
       }
-      const id = baseName.replace(/\.(agent\.md|md|toml)$/i, '');
-      if (importedIds.has(id)) {
+      const { id, destFileName } = this.resolveSubagentDestFileName(baseName);
+      if (!id || importedIds.has(id)) {
         continue;
       }
-      const destPath = directChildPath(this.store.getSubagentsDir(), `${id}.md`);
-      fs.writeFileSync(destPath, entry.getData());
+      const data = entry.getData();
+      totalExtractedBytes += data.length;
+      if (totalExtractedBytes > MAX_UNCOMPRESSED_ZIP_BYTES) {
+        throw new Error('壓縮檔解壓後超過 250MB 安全上限，已中止解壓縮 (防止 Zip Bomb)');
+      }
+      const destPath = directChildPath(this.store.getSubagentsDir(), destFileName);
+      fs.writeFileSync(destPath, data);
       importedIds.add(id);
     }
 
@@ -577,8 +596,8 @@ ${
       if (!base.endsWith('.md') && !base.endsWith('.toml')) {
         throw new Error('指定的檔案必須是 .md 或 .toml 格式的 AI Agent 定義檔');
       }
-      const id = base.replace(/\.(agent\.md|md|toml)$/i, '');
-      const destPath = directChildPath(this.store.getSubagentsDir(), `${id}.md`);
+      const { id, destFileName } = this.resolveSubagentDestFileName(base);
+      const destPath = directChildPath(this.store.getSubagentsDir(), destFileName);
       fs.copyFileSync(resolved, destPath);
       importedIds.add(id);
     } else if (stat.isDirectory()) {
@@ -588,9 +607,9 @@ ${
           !this.isIgnoredNonAgentFile(entry.name) &&
           (entry.name.endsWith('.md') || entry.name.endsWith('.toml'))
         ) {
-          const id = entry.name.replace(/\.(agent\.md|md|toml)$/i, '');
-          if (importedIds.has(id)) continue;
-          const destPath = directChildPath(this.store.getSubagentsDir(), `${id}.md`);
+          const { id, destFileName } = this.resolveSubagentDestFileName(entry.name);
+          if (!id || importedIds.has(id)) continue;
+          const destPath = directChildPath(this.store.getSubagentsDir(), destFileName);
           fs.copyFileSync(path.join(resolved, entry.name), destPath);
           importedIds.add(id);
         }
@@ -627,6 +646,13 @@ ${
     );
 
     const archive = new ZipArchive({ zlib: { level: 9 } });
+    archive.on('error', (err) => {
+      if (!res.headersSent) {
+        res.status(500).json({ ok: false, message: err.message });
+      } else if (!res.writableEnded) {
+        res.destroy(err);
+      }
+    });
     archive.pipe(res);
 
     for (const item of targets) {

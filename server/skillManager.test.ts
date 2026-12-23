@@ -89,4 +89,10 @@ describe('SkillManager deployment ownership', () => {
     expect(item?.managedByCentral).toBe(false);
     expect(item?.inSyncWithCentral).toBe(false);
   });
+
+  it('rejects path traversal in updateExternalAgentSkillContent', () => {
+    expect(() => manager.updateExternalAgentSkillContent('codex', '..', 'hacked')).toThrow(/無效/);
+    expect(() => manager.updateExternalAgentSkillContent('codex', '../outside', 'hacked')).toThrow(/無效/);
+    expect(fs.existsSync(path.join(agentDir, 'SKILL.md'))).toBe(false);
+  });
 });

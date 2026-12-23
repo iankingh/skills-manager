@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   FolderOpen,
   Save,
@@ -34,6 +34,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [editingPaths, setEditingPaths] = useState<Record<string, string>>({});
   const [editingAgentPaths, setEditingAgentPaths] = useState<Record<string, string>>({});
   const [editingMcpPaths, setEditingMcpPaths] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    setRepoPath(settings.centralRepoPath);
+    setSyncMode(settings.syncMode);
+    setTrayEnabled(settings.trayEnabled);
+  }, [settings.centralRepoPath, settings.syncMode, settings.trayEnabled]);
 
   // Custom agent inline form state
   const [customName, setCustomName] = useState('');

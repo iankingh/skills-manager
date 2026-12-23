@@ -372,12 +372,12 @@ export const api = {
     }),
 
   // ==================== AI Agents (Subagents) ====================
-  listSubagents: () =>
+  listSubagents: (signal?: AbortSignal) =>
     requestJson<{
       ok: boolean;
       subagents: SubagentRecord[];
       externalSubagents: ExternalSubagentItem[];
-    }>('/api/subagents'),
+    }>('/api/subagents', { signal }),
 
   getSubagentDetail: (id: string, signal?: AbortSignal) =>
     requestJson<{
@@ -515,12 +515,12 @@ export const api = {
   },
 
   // ==================== MCP (Model Context Protocol) ====================
-  listMcp: (agentKey?: string) =>
+  listMcp: (agentKey?: string, signal?: AbortSignal) =>
     requestJson<{
       ok: boolean;
       mcpServers: McpServerRecord[];
       externalMcp: ExternalMcpItem[];
-    }>(`/api/mcp${agentKey ? `?agentKey=${encodeURIComponent(agentKey)}` : ''}`),
+    }>(`/api/mcp${agentKey ? `?agentKey=${encodeURIComponent(agentKey)}` : ''}`, { signal }),
 
   upsertMcpServer: (payload: {
     id: string;

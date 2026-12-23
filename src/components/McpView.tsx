@@ -107,17 +107,21 @@ export const McpView: React.FC<McpViewProps> = ({
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const loadExternal = async () => {
+  const loadExternal = async (signal?: AbortSignal) => {
     try {
-      const res = await api.listMcp();
+      const res = await api.listMcp(undefined, signal);
+      if (signal?.aborted) return;
       setExternalMcp(res.externalMcp);
-    } catch {
+    } catch (err: any) {
+      if (err?.name === 'AbortError') return;
       // Ignore
     }
   };
 
   useEffect(() => {
-    loadExternal();
+    const controller = new AbortController();
+    loadExternal(controller.signal);
+    return () => controller.abort();
   }, [mcpServers.length]);
 
   const handleToggleAgentMcp = async (srv: McpServerRecord, agentKey: string) => {

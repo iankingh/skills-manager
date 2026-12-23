@@ -888,8 +888,8 @@ ${input.markdownBody?.trim() || `# ${input.name.trim() || slug}
     const agent = this.store.getAllAgents().find((a) => a.key === agentKey);
     if (!agent) throw new Error(`找不到 AI 工具：${agentKey}`);
 
-    const skillPath = path.join(this.getAgentResolvedPath(agent), path.basename(dirName));
-    if (!fs.existsSync(skillPath)) {
+    const skillPath = directChildPath(this.getAgentResolvedPath(agent), dirName);
+    if (!fs.existsSync(skillPath) || !fs.statSync(skillPath).isDirectory()) {
       throw new Error(`找不到技能資料夾：${skillPath}`);
     }
 
@@ -897,7 +897,7 @@ ${input.markdownBody?.trim() || `# ${input.name.trim() || slug}
     invalidateSkillCache(skillPath);
 
     // If it's a symlink to central, also invalidate central cache
-    const centralPath = path.join(this.store.getSkillsDir(), path.basename(dirName));
+    const centralPath = directChildPath(this.store.getSkillsDir(), dirName);
     if (fs.existsSync(centralPath)) {
       invalidateSkillCache(centralPath);
     }

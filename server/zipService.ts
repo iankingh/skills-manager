@@ -8,6 +8,7 @@ import { BackupSnapshot, SkillRecord } from './types.js';
 import { LocalStore, parseSkillMarkdownMeta } from './store.js';
 import { SkillManager } from './skillManager.js';
 import { expandHomePath } from './agentRegistry.js';
+import { directChildPath } from './pathSafety.js';
 
 const MAX_UNCOMPRESSED_ZIP_BYTES = 250 * 1024 * 1024; // 250 MB safety limit against Zip Bombs
 
@@ -77,7 +78,7 @@ export class ZipAndFolderService {
       const importedIds: string[] = [];
 
       for (const { slug, dirPath } of discoveredDirs) {
-        const destPath = path.join(this.store.getSkillsDir(), slug);
+        const destPath = directChildPath(this.store.getSkillsDir(), slug);
         if (fs.existsSync(destPath)) {
           if (!overwrite) continue;
           fs.rmSync(destPath, { recursive: true, force: true });
@@ -138,7 +139,7 @@ export class ZipAndFolderService {
     const importedIds: string[] = [];
 
     for (const { slug, dirPath } of discovered) {
-      const destPath = path.join(this.store.getSkillsDir(), slug);
+      const destPath = directChildPath(this.store.getSkillsDir(), slug);
       if (path.resolve(dirPath) === path.resolve(destPath)) {
         importedIds.push(slug);
         continue;
@@ -199,16 +200,17 @@ export class ZipAndFolderService {
         fs.writeFileSync(targetPath, file.buffer);
       }
 
-      const fallbackSlug = (folderName || 'uploaded-skill')
-        .toLowerCase()
-        .replace(/[^a-z0-9_-]+/g, '-')
-        .replace(/^-+|-+$/g, '');
+      const fallbackSlug =
+        (folderName || 'uploaded-skill')
+          .toLowerCase()
+          .replace(/[^a-z0-9_-]+/g, '-')
+          .replace(/^-+|-+$/g, '') || `uploaded-skill-${Date.now()}`;
 
       const discovered = this.discoverSkillDirectories(tmpBase, fallbackSlug);
       const importedIds: string[] = [];
 
       for (const { slug, dirPath } of discovered) {
-        const destPath = path.join(this.store.getSkillsDir(), slug);
+        const destPath = directChildPath(this.store.getSkillsDir(), slug);
         if (fs.existsSync(destPath)) {
           fs.rmSync(destPath, { recursive: true, force: true });
         }
@@ -312,11 +314,19 @@ export class ZipAndFolderService {
     res: Response
   ): Promise<void> {
     const skillsDir = this.store.getSkillsDir();
-    const validIds = skillIds.filter((id) =>
-      fs.existsSync(path.join(skillsDir, id))
-    );
+    const validTargets: { id: string; folderPath: string }[] = [];
+    for (const id of skillIds) {
+      const folderPath = directChildPath(skillsDir, id);
+      try {
+        if (fs.lstatSync(folderPath).isDirectory()) {
+          validTargets.push({ id, folderPath });
+        }
+      } catch {
+        // Ignore missing skill directories
+      }
+    }
 
-    if (validIds.length === 0) {
+    if (validTargets.length === 0) {
       throw new Error('沒有可匯出的技能資料夾');
     }
 
@@ -327,16 +337,22 @@ export class ZipAndFolderService {
     );
 
     const archive = new ZipArchive({ zlib: { level: 9 } });
+    archive.on('error', (err) => {
+      if (!res.headersSent) {
+        res.status(500).json({ ok: false, message: err.message });
+      } else if (!res.writableEnded) {
+        res.destroy(err);
+      }
+    });
     archive.pipe(res);
 
-    for (const id of validIds) {
-      const folderPath = path.join(skillsDir, id);
+    for (const { id, folderPath } of validTargets) {
       archive.directory(folderPath, id);
     }
 
     this.store.addActivityLog(
       'export-zip',
-      `已匯出並下載 ZIP 壓縮檔「${zipFilename}」(${validIds.length} 個技能)`
+      `已匯出並下載 ZIP 壓縮檔「${zipFilename}」(${validTargets.length} 個技能)`
     );
 
     await archive.finalize();
@@ -467,12 +483,22 @@ export class ZipAndFolderService {
     // 1. Restore agents/ (Subagents) files if present in snapshot
     const agentsDir = this.store.getSubagentsDir();
     fs.mkdirSync(agentsDir, { recursive: true });
+    let totalRestoredBytes = 0;
     for (const entry of zip.getEntries()) {
       const entryName = entry.entryName.replace(/\\/g, '/');
-      if (!entry.isDirectory && entryName.startsWith('agents/') && entryName.endsWith('.md')) {
+      if (
+        !entry.isDirectory &&
+        entryName.startsWith('agents/') &&
+        (entryName.endsWith('.md') || entryName.endsWith('.toml'))
+      ) {
         const baseName = path.basename(entryName);
-        if (!baseName.includes('..')) {
-          fs.writeFileSync(path.join(agentsDir, baseName), entry.getData());
+        if (!baseName.includes('..') && !baseName.startsWith('.')) {
+          const data = entry.getData();
+          totalRestoredBytes += data.length;
+          if (totalRestoredBytes > MAX_UNCOMPRESSED_ZIP_BYTES) {
+            throw new Error('備份快照解壓後超過 250MB 安全上限，已中止還原 (防止 Zip Bomb)');
+          }
+          fs.writeFileSync(directChildPath(agentsDir, baseName), data);
           restoredAgentsCount += 1;
         }
       }
@@ -512,7 +538,12 @@ export class ZipAndFolderService {
         if (normName.startsWith('skills/') && !entry.isDirectory) {
           const relSkillEntry = normName.slice('skills/'.length);
           if (relSkillEntry) {
-            skillsOnlyZip.addFile(relSkillEntry, entry.getData());
+            const data = entry.getData();
+            totalRestoredBytes += data.length;
+            if (totalRestoredBytes > MAX_UNCOMPRESSED_ZIP_BYTES) {
+              throw new Error('備份快照解壓後超過 250MB 安全上限，已中止還原 (防止 Zip Bomb)');
+            }
+            skillsOnlyZip.addFile(relSkillEntry, data);
           }
         }
       }
