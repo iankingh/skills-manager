@@ -139,10 +139,10 @@ export function App() {
     runInitialBootScan();
   }, []);
 
-  const skills = overview?.skills || [];
+  const skills = useMemo(() => overview?.skills ?? [], [overview?.skills]);
   const subagents = overview?.subagents || [];
   const mcpServers = overview?.mcpServers || [];
-  const agents = overview?.agents || [];
+  const agents = useMemo(() => overview?.agents ?? [], [overview?.agents]);
   const enabledAgents = useMemo(() => agents.filter((a) => a.enabled), [agents]);
   const presets = overview?.presets || [];
 

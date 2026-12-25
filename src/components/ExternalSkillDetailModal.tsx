@@ -71,7 +71,7 @@ export const ExternalSkillDetailModal: React.FC<ExternalSkillDetailModalProps> =
       active = false;
       controller.abort();
     };
-  }, [target?.agentKey, target?.dirName]);
+  }, [target, showErrorModal]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {

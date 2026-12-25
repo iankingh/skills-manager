@@ -3,12 +3,29 @@
 - **版本**：`2.0.0-offline`
 - **定位**：跨平台（Windows / macOS / Linux）100% 本機離線 AI Skills、AI Agents (Subagents) 與 MCP (Model Context Protocol) 集中管理系統。
 - **技術棧**：
-  - **前端 (Web UI)**：React 19、TypeScript 5.8、Tailwind CSS v4、Vite 7、內建零依賴 SVG 圖示系統 (`src/lucide-react.tsx`)
+  - **前端 (Web UI)**：React 19、TypeScript 6、Tailwind CSS v4、Vite 8、內建零依賴 SVG 圖示系統 (`src/lucide-react.tsx`)
   - **後端 (Local Service & CLI)**：Node.js、Express 5、Multer、AdmZip、Archiver、YAML
   - **系統常駐列 (System Tray)**：`systray2`（支援 Windows `.ico` 與 macOS/Linux `.png` 雙格式自動切換與執行檔防禦性啟動）
-  - **測試框架**：Vitest 3
+  - **測試框架**：Vitest 5、React Testing Library、Playwright
 
 ## 1. 系統架構設計 (Architecture Overview)
+
+### 架構圖
+
+```mermaid
+flowchart TD
+  UI[React 控制台] -->|HTTP 127.0.0.1| API[Express 與本機請求檢查]
+  API --> Managers[Skills、Subagents、MCP 管理模組]
+  CLI[命令列] --> Managers
+  Tray[系統匣] --> Skills[技能與場景管理]
+  Skills --> Store[LocalStore]
+  Managers --> Store
+  Managers --> Tools[各 AI 工具的技能目錄與設定檔]
+  API --> ZIP[匯入匯出與 ZIP 快照]
+  Tray --> ZIP
+  ZIP --> Store
+  Store --> Files[本機中央資料庫與檔案]
+```
 
 ### 1.1 架構分層
 

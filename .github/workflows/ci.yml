@@ -5,6 +5,8 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # Run the same checks on Apple Silicon on demand.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -17,15 +19,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os:
+          - ubuntu-latest
+          # Match the x64 tray binary and avoid the overloaded ARM64 queue.
+          - ${{ github.event_name == 'workflow_dispatch' && 'macos-26' || 'macos-26-intel' }}
+          - windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -41,3 +47,9 @@ jobs:
 
       - name: Build frontend and server
         run: npm run build
+
+      - name: Test browser workflows
+        if: runner.os == 'Linux'
+        run: |
+          npx playwright install --with-deps --only-shell chromium
+          npm run test:browser

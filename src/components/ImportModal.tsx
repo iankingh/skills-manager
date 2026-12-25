@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useCallback, useState, useEffect, useRef } from 'react';
 import {
   X,
   FileArchive,
@@ -47,24 +47,34 @@ export const ImportModal: React.FC<ImportModalProps> = ({
   const zipInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => {
-    if (open && activeTab === 'folder') {
-      loadDirectory();
-    }
-  }, [open, activeTab]);
+  const directoryRequest = useRef<symbol | null>(null);
+  const pathEdits = useRef(0);
 
-  const loadDirectory = async (dir?: string) => {
+  const loadDirectory = useCallback(async (dir?: string) => {
+    const request = Symbol();
+    directoryRequest.current = request;
+    const edits = pathEdits.current;
     setBrowsingDir(true);
     try {
       const res = await api.browseDirectory(dir);
+      if (request !== directoryRequest.current) return;
       setBrowseData(res);
-      setLocalPathInput(res.currentDir);
+      // A slow directory listing must never replace a path typed in the meantime.
+      if (edits === pathEdits.current) setLocalPathInput(res.currentDir);
     } catch (err: any) {
+      if (request !== directoryRequest.current) return;
       showErrorModal('讀取本機目錄失敗', err.message || '無法讀取指定的本機目錄');
     } finally {
-      setBrowsingDir(false);
+      if (request === directoryRequest.current) setBrowsingDir(false);
     }
-  };
+  }, [showErrorModal]);
+
+  useEffect(() => {
+    if (open && activeTab === 'folder') {
+      loadDirectory();
+      return () => { directoryRequest.current = null; };
+    }
+  }, [open, activeTab, loadDirectory]);
 
   if (!open) return null;
 
@@ -341,7 +351,10 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                   <input
                     type="text"
                     value={localPathInput}
-                    onChange={(e) => setLocalPathInput(e.target.value)}
+                    onChange={(e) => {
+                      pathEdits.current++;
+                      setLocalPathInput(e.target.value);
+                    }}
                     placeholder="例如：~/my-skills/react-best-practices 或 D:\skills\my-skill"
                     className="flex-1 rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs text-slate-100 focus:border-teal-500 focus:outline-none font-mono"
                   />

@@ -889,7 +889,10 @@ const server = app.listen(activePort, '127.0.0.1', async () => {
   console.log(`  中央 Agent庫 : ${store.getSubagentsDir()}`);
   console.log('==============================================================');
 
-  await trayService.startTray();
+  const args = process.argv.slice(2);
+  if (!args.includes('--no-tray')) {
+    await trayService.startTray(args.includes('--tray'));
+  }
 
   if (store.getSettings().openBrowserOnStart || process.argv.includes('--open')) {
     openUrlInLocalBrowser(getServerUrl());
@@ -898,25 +901,11 @@ const server = app.listen(activePort, '127.0.0.1', async () => {
 
 server.on('error', (err) => {
   console.error(`[Server Error] 無法啟動本機服務 (127.0.0.1:${activePort}):`, err);
-  process.exitCode = 1;
+  process.exit(1);
 });
 
-// Prevent any non-fatal System Tray spawn error (e.g. macOS EACCES / headless Linux) from crashing the HTTP server
-process.on('uncaughtException', (err: any) => {
-  const msg = String(err?.message || err || '');
-  const pathStr = String(err?.path || '');
-  if (msg.includes('tray_') || msg.includes('node-systray') || pathStr.includes('tray_')) {
-    console.log(`[SystemTray] 已攔截系統匣權限例外 (${msg})，Node.js 本機服務 (127.0.0.1:${activePort}) 繼續正常運行`);
-    return;
-  }
-  console.error('[Server Error] Uncaught Exception:', err);
-  process.exitCode = 1;
-});
-
-process.on('unhandledRejection', (reason: any) => {
-  console.error('[Server Warning] Unhandled Rejection:', reason);
-});
-
+// Leave fatal errors and unhandled rejections to Node's default termination.
+// Recoverable desktop integration failures are handled by SystemTrayService.
 let shuttingDown = false;
 const shutdown = () => {
   if (shuttingDown) return;
