@@ -164,7 +164,8 @@ function ensureTrayBinariesReady(): void {
 }
 
 export class SystemTrayService {
-  private systrayInstance: any = null;
+  private systrayInstance: import('systray2').default | null = null;
+  private generation = 0;
   private isRunning = false;
 
   constructor(
@@ -175,8 +176,8 @@ export class SystemTrayService {
     private onQuit?: () => void
   ) {}
 
-  public async startTray(): Promise<boolean> {
-    if (!this.store.getSettings().trayEnabled) {
+  public async startTray(force = false): Promise<boolean> {
+    if (!force && !this.store.getSettings().trayEnabled) {
       return false;
     }
     if (this.isRunning) return true;
@@ -194,11 +195,14 @@ export class SystemTrayService {
       return false;
     }
 
+    const generation = ++this.generation;
     try {
       ensureTrayBinariesReady();
 
-      const SysTrayModule = await import('systray2');
-      const SysTray = (SysTrayModule as any).default || SysTrayModule;
+      // systray2 publishes a CommonJS module with a nested default export.
+      const { default: trayModule } = await import('systray2');
+      if (generation !== this.generation) return false;
+      const SysTray = trayModule.default;
 
       const separatorItem = SysTray.separator || {
         title: '<SEPARATOR>',
@@ -284,37 +288,42 @@ export class SystemTrayService {
 
       // Use copyDir: true on Windows so tray_windows_release.exe runs from ~/.cache/node-systray
       // instead of failing when the project lives on another drive (e.g. D:\) or locked folder.
-      this.systrayInstance = new SysTray({
+      const tray = new SysTray({
         menu,
         debug: false,
         copyDir: process.platform === 'win32',
       });
 
-      if (typeof this.systrayInstance?.onError === 'function') {
-        this.systrayInstance.onError((err: any) => {
-          console.log(
-            `[SystemTray] 系統常駐列非致命提示，本機服務維持正常運作 (${err?.message || 'tray warning'})`
-          );
+      this.systrayInstance = tray;
+      // onError/onExit access the child process, which only exists after init.
+      // A child can exit without ever emitting the library's ready event.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          tray.ready(),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error('系統匣啟動逾時')), 10000);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+      if (this.systrayInstance !== tray) {
+        if (tray.process?.exitCode === null && !tray.killed) await tray.kill(false);
+        return false;
+      }
+      this.isRunning = true;
+      const markStopped = () => {
+        if (this.systrayInstance === tray) {
+          this.systrayInstance = null;
           this.isRunning = false;
-        });
-      }
-
-      const internalProcess =
-        this.systrayInstance?._process || this.systrayInstance?.process || null;
-      if (internalProcess && typeof internalProcess.on === 'function') {
-        internalProcess.on('error', (err: any) => {
-          console.log(
-            `[SystemTray] 系統匣執行檔略過，已自動維持純本機服務模式 (${err?.message || 'spawn error'})`
-          );
-          this.isRunning = false;
-        });
-      }
-
-      // Defensive guard: only attach onClick and await ready() when internal process / readline is initialized,
-      // preventing `TypeError: Cannot read properties of null (reading 'on')` on Windows.
-      if (typeof this.systrayInstance?.ready === 'function') {
-        await this.systrayInstance.ready();
-      }
+        }
+      };
+      tray.onExit(markStopped);
+      tray.onError((err) => {
+        console.warn('[SystemTray] 系統匣已停止：', err.message);
+        markStopped();
+      });
 
       const handleTrayClick = (action: any) => {
         try {
@@ -327,37 +336,34 @@ export class SystemTrayService {
         }
       };
 
-      if (this.systrayInstance?._rl && typeof this.systrayInstance?.onClick === 'function') {
-        this.systrayInstance.onClick(handleTrayClick);
-      } else if (typeof this.systrayInstance?.onClick === 'function') {
-        try {
-          this.systrayInstance.onClick(handleTrayClick);
-        } catch {
-          // Ignore if readline interface was not created
-        }
-      }
-
-      this.isRunning = true;
+      await tray.onClick(handleTrayClick);
+      if (this.systrayInstance !== tray) return false;
       console.log('[SystemTray] 常駐系統列 (System Tray) 已啟動');
       return true;
     } catch (err: any) {
       console.log(
         `[SystemTray] 當前環境不支援原生系統匣或處於無桌面模式，已自動退回純本機服務模式 (${err?.message || 'headless'})`
       );
-      this.isRunning = false;
+      if (generation === this.generation) this.stopTray();
       return false;
     }
   }
 
   public stopTray(): void {
-    if (this.systrayInstance) {
-      try {
-        this.systrayInstance.kill(false);
-      } catch {
-        // Ignore
+    ++this.generation;
+    const tray = this.systrayInstance;
+    const ready = this.isRunning;
+    this.systrayInstance = null;
+    this.isRunning = false;
+    // A pending start checks ownership again after ready() resolves.
+    if (tray?.process?.pid && tray.process.exitCode === null) {
+      if (!ready) {
+        tray.process.kill();
+        return;
       }
-      this.systrayInstance = null;
-      this.isRunning = false;
+      void tray.kill(false).catch((err: Error) => {
+        console.warn('[SystemTray] 關閉失敗：', err.message);
+      });
     }
   }
 
