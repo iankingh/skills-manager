@@ -38,3 +38,52 @@ describe('LocalStore recovery boundary', () => {
     }
   });
 });
+
+describe('CLI and web store coordination', () => {
+  it('retains concurrent settings and both activity records across saves', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'skills-writers-'));
+    try {
+      const web = new LocalStore(root);
+      const cli = new LocalStore(root);
+      cli.updateSettings({ syncMode: 'copy' });
+      cli.addActivityLog('snapshot', 'CLI backup');
+      web.addActivityLog('settings', 'Web edit');
+      web.updateSettings({ trayEnabled: false });
+      const disk = new LocalStore(root).getDb();
+      expect(disk.settings).toMatchObject({ syncMode: 'copy', trayEnabled: false });
+      expect(disk.activityLogs.slice(0, 2).map(log => log.summary)).toEqual(['Web edit', 'CLI backup']);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects conflicting edits and refreshes before the next save', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'skills-conflict-'));
+    try {
+      const first = new LocalStore(root);
+      const second = new LocalStore(root);
+      first.updateSettings({ port: 4100 });
+      expect(() => second.updateSettings({ port: 4200 })).toThrow(/衝突/);
+      expect(second.getSettings().port).toBe(4100);
+      second.updateSettings({ theme: 'light' });
+      expect(new LocalStore(root).getSettings()).toMatchObject({ theme: 'light', port: 4100 });
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+it('refuses to overwrite a database that became unreadable between writes', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'skills-damaged-'));
+  try {
+    const store = new LocalStore(root);
+    const file = path.join(root, 'db.json');
+    fs.writeFileSync(file, '{broken');
+    expect(() => store.updateSettings({ theme: 'light' })).toThrow();
+    expect(fs.readFileSync(file, 'utf8')).toBe('{broken');
+    expect(store.getSettings().theme).toBe('dark');
+    expect(fs.existsSync(file + '.lock')).toBe(false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
