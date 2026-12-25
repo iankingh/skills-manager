@@ -59,8 +59,18 @@ test('匯入、修改並刪除本機技能', async ({ home, page }) => {
   await mkdir(source);
   await writeFile(join(source, 'SKILL.md'), '---\nname: demo-skill\ndescription: Demo\n---\nOriginal');
   await page.getByRole('button', { name: /匯入 Skills/ }).click();
+  // Make the initial directory listing arrive after the user has typed a path.
+  const listing = Promise.withResolvers<void>();
+  await page.route('**/api/fs/browse', async route => {
+    await listing.promise;
+    await route.continue();
+  });
   await page.getByRole('button', { name: /本機資料夾匯入/ }).click();
-  await page.getByPlaceholder(/react-best-practices/).fill(source);
+  const input = page.getByPlaceholder(/react-best-practices/);
+  await input.fill(source);
+  listing.resolve();
+  await expect(page.getByRole('button', { name: /demo-skill.*含 SKILL.md/ })).toBeVisible();
+  await expect(input).toHaveValue(source);
   await page.getByRole('button', { name: '匯入此路徑' }).click();
   await confirmSuccess(page, '本機路徑匯入成功');
   await page.getByTitle('查看與編輯此 Skill 的 SKILL.md 內容').click();
