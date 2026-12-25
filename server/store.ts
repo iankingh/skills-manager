@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -90,7 +91,60 @@ export function saveConfiguredBaseDir(newBaseDir: string): void {
   );
 }
 
+// Serialize the read/compare/rename cycle across CLI and HTTP processes.
+// Keep the critical section synchronous and never remove another writer's lock.
+function withWriteLock<T>(dbPath: string, write: () => T): T {
+  const lock = dbPath + '.lock';
+  const deadline = Date.now() + 1000;
+  const delay = new Int32Array(new SharedArrayBuffer(4));
+  for (;;) {
+    try {
+      fs.mkdirSync(lock, { mode: 0o700 });
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      if (Date.now() >= deadline) throw new Error(`中央資料庫忙碌，請稍後再試：${lock}`, { cause: error });
+      Atomics.wait(delay, 0, 0, 10);
+    }
+  }
+  try {
+    return write();
+  } finally {
+    fs.rmdirSync(lock);
+  }
+}
+
+function mergeChanges(base: DatabaseSchema, local: DatabaseSchema, disk: DatabaseSchema): DatabaseSchema {
+  const merged = structuredClone(disk);
+  // Independent settings and records can merge. Treat each record and the
+  // ordered list of presets as indivisible to avoid inventing mixed versions.
+  function apply(before: object, after: object, target: object) {
+    const original = before as Record<string, unknown>;
+    const changes = after as Record<string, unknown>;
+    const current = target as Record<string, unknown>;
+    for (const key of new Set([...Object.keys(original), ...Object.keys(changes)])) {
+      if (isDeepStrictEqual(original[key], changes[key])) continue;
+      if (isReservedKey(key) || (!isDeepStrictEqual(current[key], original[key]) &&
+          !isDeepStrictEqual(current[key], changes[key]))) {
+        throw new Error('中央資料庫有衝突，已保留磁碟版本，請重新載入後再試');
+      }
+      if (Object.hasOwn(changes, key)) current[key] = changes[key];
+      else delete current[key];
+    }
+  }
+  for (const key of ['settings', 'agents', 'skills', 'subagents', 'mcpServers'] as const) {
+    apply(base[key], local[key], merged[key]);
+  }
+  const ordered = { presets: merged.presets };
+  apply({ presets: base.presets }, { presets: local.presets }, ordered);
+  merged.presets = ordered.presets;
+  const known = new Set([...base.activityLogs, ...disk.activityLogs].map(entry => entry.id));
+  merged.activityLogs = [...local.activityLogs.filter(entry => !known.has(entry.id)), ...disk.activityLogs].slice(0, 250);
+  return merged;
+}
+
 export class LocalStore {
+  private baseline: string;
   private dbPath: string;
   private data: DatabaseSchema;
 
@@ -100,8 +154,12 @@ export class LocalStore {
     fs.mkdirSync(path.join(baseDir, 'agents'), { recursive: true });
     fs.mkdirSync(path.join(baseDir, 'backups'), { recursive: true });
     this.dbPath = path.join(baseDir, 'db.json');
-    const isFirstInit = !fs.existsSync(this.dbPath);
-    this.data = this.loadOrCreateDefault(baseDir);
+    let isFirstInit = false;
+    this.data = withWriteLock(this.dbPath, () => {
+      isFirstInit = !fs.existsSync(this.dbPath);
+      return this.loadOrCreateDefault(baseDir);
+    });
+    this.baseline = JSON.stringify(this.data);
     if (isFirstInit) {
       this.ensureSeedSkill();
       this.ensureSeedSubagents();
@@ -400,11 +458,11 @@ export class LocalStore {
     return added;
   }
 
-  private saveRaw(schema: DatabaseSchema): void {
-    const tmpPath = `${this.dbPath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  private saveRaw(schema: DatabaseSchema, target = this.dbPath): void {
+    const tmpPath = `${target}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
     try {
       fs.writeFileSync(tmpPath, JSON.stringify(schema, null, 2), { encoding: 'utf-8', mode: 0o600 });
-      fs.renameSync(tmpPath, this.dbPath);
+      fs.renameSync(tmpPath, target);
     } catch (err) {
       try {
         if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
@@ -415,7 +473,7 @@ export class LocalStore {
     }
     if (process.platform !== 'win32') {
       try {
-        fs.chmodSync(this.dbPath, 0o600);
+        fs.chmodSync(target, 0o600);
       } catch {
         // Ignore chmod failure on unsupported filesystems
       }
@@ -423,7 +481,29 @@ export class LocalStore {
   }
 
   public save(): void {
-    this.saveRaw(this.data);
+    const before: DatabaseSchema = JSON.parse(this.baseline);
+    let latest = before;
+    try {
+      withWriteLock(this.dbPath, () => {
+        const raw = fs.readFileSync(this.dbPath, 'utf-8');
+        const disk: DatabaseSchema = JSON.parse(raw);
+        if (disk.version !== before.version || !disk.settings || !Array.isArray(disk.activityLogs)) {
+          throw new Error('中央資料庫格式已變更，請重新載入');
+        }
+        latest = disk;
+        const local = JSON.stringify(this.data);
+        if (JSON.stringify(disk) !== this.baseline) {
+          Object.assign(this.data, mergeChanges(before, JSON.parse(local), disk));
+        }
+        this.saveRaw(this.data);
+        this.baseline = JSON.stringify(this.data);
+      });
+    } catch (error) {
+      // Do not let a failed edit leak into the next successful save.
+      this.data = latest;
+      this.baseline = JSON.stringify(latest);
+      throw error;
+    }
   }
 
   public getBaseDir(): string {
@@ -504,25 +584,39 @@ export class LocalStore {
     if (path.resolve(newBaseDir).startsWith(path.resolve(oldBaseDir) + path.sep)) {
       throw new Error('新的儲存庫路徑不可位於目前的儲存庫資料夾內部');
     }
-    for (const sub of ['skills', 'agents', 'backups']) {
-      fs.mkdirSync(path.join(newBaseDir, sub), { recursive: true });
-      const oldSub = path.join(oldBaseDir, sub);
-      const newSub = path.join(newBaseDir, sub);
-      if (fs.existsSync(oldSub)) {
-        for (const entry of fs.readdirSync(oldSub)) {
-          const src = path.join(oldSub, entry);
-          const dest = path.join(newSub, entry);
-          if (!fs.existsSync(dest)) {
-            fs.cpSync(src, dest, { recursive: true, verbatimSymlinks: true });
+    fs.mkdirSync(newBaseDir, { recursive: true });
+    const target = path.join(newBaseDir, 'db.json');
+    withWriteLock(this.dbPath, () => {
+      const disk = JSON.parse(fs.readFileSync(this.dbPath, 'utf-8'));
+      if (JSON.stringify(disk) !== this.baseline) {
+        throw new Error('中央資料庫已變更，請重新載入後再搬移');
+      }
+      withWriteLock(target, () => {
+        if (fs.existsSync(target)) throw new Error('目標已有中央資料庫，請選擇空目錄');
+        for (const sub of ['skills', 'agents', 'backups']) {
+          fs.mkdirSync(path.join(newBaseDir, sub), { recursive: true });
+          const oldSub = path.join(oldBaseDir, sub);
+          const newSub = path.join(newBaseDir, sub);
+          if (fs.existsSync(oldSub)) {
+            for (const entry of fs.readdirSync(oldSub)) {
+              const src = path.join(oldSub, entry);
+              const dest = path.join(newSub, entry);
+              if (!fs.existsSync(dest)) {
+                fs.cpSync(src, dest, { recursive: true, verbatimSymlinks: true });
+              }
+            }
           }
         }
-      }
-    }
 
-    saveConfiguredBaseDir(newBaseDir);
-    this.dbPath = path.join(newBaseDir, 'db.json');
-    this.data.settings.centralRepoPath = newBaseDir;
-    this.save();
+        const moved = structuredClone(this.data);
+        moved.settings.centralRepoPath = newBaseDir;
+        this.saveRaw(moved, target);
+        saveConfiguredBaseDir(newBaseDir);
+        this.dbPath = target;
+        this.data = moved;
+        this.baseline = JSON.stringify(moved);
+      });
+    });
   }
 
   public getAllAgents(): AgentConfig[] {
