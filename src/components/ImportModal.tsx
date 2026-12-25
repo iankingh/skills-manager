@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useCallback, useState, useEffect, useRef } from 'react';
 import {
   X,
   FileArchive,
@@ -47,13 +47,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
   const zipInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => {
-    if (open && activeTab === 'folder') {
-      loadDirectory();
-    }
-  }, [open, activeTab]);
-
-  const loadDirectory = async (dir?: string) => {
+  const loadDirectory = useCallback(async (dir?: string) => {
     setBrowsingDir(true);
     try {
       const res = await api.browseDirectory(dir);
@@ -64,7 +58,13 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     } finally {
       setBrowsingDir(false);
     }
-  };
+  }, [showErrorModal]);
+
+  useEffect(() => {
+    if (open && activeTab === 'folder') {
+      loadDirectory();
+    }
+  }, [open, activeTab, loadDirectory]);
 
   if (!open) return null;
 

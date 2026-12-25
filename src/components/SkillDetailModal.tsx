@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useEffectEvent, useState } from 'react';
 import {
   X,
   Download,
@@ -37,6 +37,8 @@ export const SkillDetailModal: React.FC<SkillDetailModalProps> = ({
   const [tagInput, setTagInput] = useState(initialSkill ? initialSkill.tags.join(', ') : '');
   const [loadingDetail, setLoadingDetail] = useState(false);
 
+  // Refreshing the overview must not discard edits to the currently open file.
+  const readInitialSkill = useEffectEvent(() => initialSkill);
   useEffect(() => {
     if (!skillId) {
       setSkill(null);
@@ -47,8 +49,9 @@ export const SkillDetailModal: React.FC<SkillDetailModalProps> = ({
       return;
     }
 
-    setSkill(initialSkill);
-    setTagInput(initialSkill ? initialSkill.tags.join(', ') : '');
+    const initial = readInitialSkill();
+    setSkill(initial);
+    setTagInput(initial ? initial.tags.join(', ') : '');
     setMarkdown('');
     setFiles([]);
     setLoadingDetail(true);
@@ -79,7 +82,7 @@ export const SkillDetailModal: React.FC<SkillDetailModalProps> = ({
       isCurrent = false;
       controller.abort();
     };
-  }, [skillId]);
+  }, [skillId, showErrorModal]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {

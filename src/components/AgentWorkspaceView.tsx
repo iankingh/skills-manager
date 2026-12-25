@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import {
   FolderOpen,
   RefreshCw,
@@ -60,7 +60,7 @@ export const AgentWorkspaceView: React.FC<AgentWorkspaceViewProps> = ({
   const currentAgent =
     agents.find((a) => a.key === selectedAgentKey) || enabledAgents[0] || agents[0];
 
-  const loadWorkspace = async (key: string, signal?: AbortSignal) => {
+  const loadWorkspace = useEffectEvent(async (key: string, signal?: AbortSignal) => {
     const targetAgent = agents.find((a) => a.key === key);
     setScanTargetLabel(
       key === 'ALL'
@@ -81,7 +81,7 @@ export const AgentWorkspaceView: React.FC<AgentWorkspaceViewProps> = ({
       setScanning(false);
       showErrorModal('掃描個人資料夾失敗', err.message || '無法讀取個人資料夾');
     }
-  };
+  });
 
   useEffect(() => {
     setCheckedCentralIds(new Set());

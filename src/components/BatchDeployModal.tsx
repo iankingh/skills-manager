@@ -46,7 +46,7 @@ export const BatchDeployModal: React.FC<BatchDeployModalProps> = ({
       setSearchQuery('');
       setFilterMode(enabledAgents.length > 0 ? 'enabled' : 'all');
     }
-  }, [open, enabledAgents.length]);
+  }, [open, enabledAgents]);
 
   const visibleAgents = useMemo(() => {
     const base = filterMode === 'enabled' ? enabledAgents : agents;
