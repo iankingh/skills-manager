@@ -4,6 +4,10 @@
 
 `React 19` · `Node.js / Express 5` · `System Tray (Windows / macOS / Linux)` · `100% 離線優先` · `零雲端依賴`
 
+![Skills Manager 顯示中央技能庫和各 AI 工具的部署狀態](docs/skills.png)
+
+[快速開始](#快速開始) · [匯入範例](#匯入範例) · [架構圖](SPECIFICATION.md#架構圖) · [版本紀錄](CHANGELOG.md)
+
 ## 專案特色與核心架構
 
 1. **三大模組統一納管**
@@ -12,7 +16,7 @@
    - **MCP 伺服器 (`mcp/*.json`)**：支援 `stdio`、`http`、`sse` 三種傳輸協定，內建 **GitLab MCP**、**Filesystem MCP**、**SQLite MCP** 範例，提供 **JSON-RPC 2.0 `initialize` 一鍵連線測試**、**Windows `npx.cmd` 自動轉換**、**API Token 視覺遮罩保護**，並可一鍵同步寫入 `~/.copilot/mcp-config.json`、`~/.claude.json` 與 `~/.codex/config.toml`。
 2. **獨立範例資料夾與 `.env` 環境變數自動引導**
    - 專案根目錄內建 `./skills`、`./agents`、`./mcp` 三個獨立範例資料夾，不再將預設範例寫死於程式碼中。
-   - 啟動時若本機尚無 `.env`，`server/envConfig.ts` 會自動由 `.env.example` 複製產生，並載入所有工具路徑與 GitLab MCP 環境變數（`.gitignore` 已預設排除 `.env` 防止金鑰外洩）。
+   - 如需自訂工具路徑或 GitLab MCP 環境變數，可在專案根目錄建立 `.env`。已設定的系統環境變數優先，請勿將本機金鑰提交到 Git。
 3. **跨平台相容性（Windows / macOS / Linux 開箱即用）**
    - **前端零預打包阻塞**：內建完整 SVG 圖示模組 (`src/lucide-react.tsx`) 並於 `vite.config.ts` 與 `tsconfig.app.json` 設定別名對應，徹底解決 Windows + Vite 7 下 `Failed to resolve entry for package "lucide-react"` 錯誤。
    - **原生系統匣 (System Tray)**：自動依作業系統切換圖示格式（Windows 使用 32-bit `.ico`、macOS/Linux 使用 `.png`），在 Windows 自動清除 `Zone.Identifier` 封鎖標記並啟用 `copyDir: true` 解決跨磁碟區（如 `D:\` 與 `C:\`）執行問題，在 macOS/Linux 自動設定 `0o755` 執行權限。
@@ -25,7 +29,7 @@
 
 ```text
 skills-manager/
-├── .env.example              # 環境變數與跨平台路徑範本 (首次啟動自動複製為 .env)
+├── .env                      # 選用的本機設定，由使用者建立，不納入版本控制
 ├── skills/                   # [預設範例] AI Skills 獨立範例資料夾
 │   ├── code-review-pro/SKILL.md
 │   └── offline-architecture-guide/SKILL.md
@@ -71,13 +75,13 @@ skills-manager/
 ```bash
 git clone https://github.com/iankingh/skills-manager.git
 cd skills-manager
-npm install
+npm ci
 npm run dev
 ```
 
 啟動後會同時運行：
 - **前端管理介面**：[http://127.0.0.1:5173](http://127.0.0.1:5173)
-- **後端本機服務**：`http://127.0.0.1:3847`（並自動啟動右下角 / 右上角 System Tray 系統常駐列）
+- **後端本機服務**：`http://127.0.0.1:3847`（依照已儲存的設定啟動系統匣）
 
 ### 3. 正式建置與常駐啟動
 
@@ -87,6 +91,34 @@ npm start
 ```
 
 建置完成後，直接開啟 **[http://127.0.0.1:3847](http://127.0.0.1:3847)** 即可由單一 Node.js 服務同時提供網頁介面、API 與系統匣常駐服務。
+
+| 啟動指令 | 本次啟動行為 |
+| --- | --- |
+| `npm start` | 依照「工具路徑與系統設定」中的系統匣偏好啟動。 |
+| `npm run tray` | 即使偏好已關閉，仍嘗試啟動系統匣。 |
+| `npm start -- --no-tray` | 略過系統匣，適合無桌面的環境。 |
+
+命令列選項只影響本次啟動，兩者同時出現時以 `--no-tray` 優先。系統匣啟動失敗或超過 10 秒仍未就緒時，仍可使用本機網頁。其他未捕捉例外會由 Node.js 終止服務，請先檢查終端機錯誤訊息再重新啟動。
+
+## 匯入範例
+
+1. 在「AI Skills 技能庫」按「匯入 Skills」，切到「本機資料夾匯入」。
+2. 選擇含有 `SKILL.md` 的資料夾，或填入路徑並按「匯入此路徑」。
+3. 確認技能卡片出現在中央技能庫。檢查內容後，再選擇要部署的工具。
+
+![本機資料夾匯入視窗，提供資料夾選取與路徑輸入](docs/import.png)
+
+## 開發驗證
+
+使用 Node.js 26，安裝依賴後執行以下指令。瀏覽器測試使用建置後的服務及獨立的暫存家目錄。
+
+```bash
+npm test
+npm run lint
+npm run build
+npx playwright install --only-shell chromium
+npm run test:browser
+```
 
 ## AI 工具預設路徑對照表
 
