@@ -5,6 +5,8 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # Run the same checks on Apple Silicon on demand.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -17,7 +19,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os:
+          - ubuntu-latest
+          # Match the x64 tray binary and avoid the overloaded ARM64 queue.
+          - ${{ github.event_name == 'workflow_dispatch' && 'macos-26' || 'macos-26-intel' }}
+          - windows-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

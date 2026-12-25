@@ -112,6 +112,8 @@ npm start
 
 使用 Node.js 26，安裝依賴後執行以下指令。瀏覽器測試使用建置後的服務及獨立的暫存家目錄。
 
+推送至 `main` 或建立 PR 時，CI 會在 Linux、Windows 與 macOS 26 Intel 執行測試、程式碼檢查和建置，並在 Linux 執行 Chromium 測試。要驗證 Apple Silicon，請在 GitHub Actions 選擇 **CI → Run workflow**。手動執行時，macOS 工作會使用 ARM64 執行機。系統匣測試模擬原生程序，無法驗證桌面圖示的實際顯示。
+
 ```bash
 npm test
 npm run lint
